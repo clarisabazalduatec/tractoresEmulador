@@ -57,12 +57,10 @@ class ImprovedTractor(TractorAgent):
             return self._navigate(station)
         target = self.model.blackboard.target(self.tid)
         if target is None:
-            # Retirarse a una plaza fija, lejos de las estaciones, antes de terminar.
-            parking = tuple(self.model.cfg['tractors']['starts'][self.tid - 1])
-            if tr.pos == parking:
+            if w.is_done():
                 w.finish(tr)
                 return 'esperar'
-            return self._navigate(parking)
+            return 'esperar'
         pending = sum(owner == self.tid for owner in self.model.blackboard.claims.values())
         if (self.model.p.get('q_enabled', False) and tr.seeds <= 5
                 and pending > tr.seeds

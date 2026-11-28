@@ -65,7 +65,36 @@ class Blackboard:
     def release(self, tid):
         for c in [c for c, owner in self.claims.items() if owner == tid]:
             del self.claims[c]
+  
+    def _fuel_safe(self, tid, direction, dest, margin=None):
+        w = self.model.world
+        tr = w.tractors[tid - 1]
+        agent = self.model.agents[tid - 1]
+        c = w.p['costs']
 
+        step_cost = c['move'] + (
+            c['turn'] if direction != tr.direction else 0.0
+        )
+
+        return_cost = w.field.min_cost(
+            dest,
+            direction,
+            w.field.gas,
+            c['move'],
+            c['turn'],
+        )
+
+        if margin is None:
+            margin = (
+                0.0 if agent.goal == 'G'
+                else w.p['refuel']['margin'] + 2.0
+            )
+
+        return (
+            tr.fuel + 1e-8
+            >= step_cost + return_cost + margin
+        )
+        
     def station_exit(self, tid):
         """Desocupa G de inmediato tras recargar, sin entrar en otra posición ocupada.
 
@@ -105,24 +134,16 @@ class Blackboard:
         # Seguridad de combustible: nunca aceptar un movimiento de trabajo que
         # deje al tractor sin ruta energética de regreso a G. Para viajes a G
         # se permite reducir la reserva, pero nunca gastar más que lo disponible.
-        costs = w.p['costs']
         for tid, dest in list(destinations.items()):
-            tr = tractors[tid]
-            direction = actions[tid]
-            step_cost = costs['move'] + (costs['turn'] if direction != tr.direction else 0.0)
-            remaining = tr.fuel - step_cost
-            if remaining < -1e-8:
+            if not self._fuel_safe(tid, actions[tid], dest):
                 actions[tid] = 'esperar'
-                continue
-            distance_to_g = w.field.min_cost(dest, direction, w.field.gas,
-                                             costs['move'], costs['turn'])
-            # Si no va hacia G, debe poder volver con margen de espera.
-            agent = self.model.agents[tid - 1]
-            margin = 0.0 if agent.goal == 'G' else w.p['refuel']['margin'] + 2.0
-            if remaining + 1e-8 < distance_to_g + margin:
-                actions[tid] = 'esperar'
-                agent.goal = 'G'
-        destinations = {tid: cell for tid, cell in destinations.items() if actions[tid] in DIRS}
+                self.model.agents[tid - 1].goal = 'G'
+
+        destinations = {
+            tid: cell
+            for tid, cell in destinations.items()
+            if actions[tid] in DIRS
+        }
         # No permitir que un tractor que NO está reabasteciéndose entre en G
         # cuando otro tractor necesita la estación. Evita ocupar el recurso
         # compartido como simple atajo de navegación.
@@ -161,9 +182,7 @@ class Blackboard:
             for direction, nxt in w.field.neighbors(tractors[blocker].pos):
                 if nxt in occupied or nxt in reserved:
                     continue
-                cost = w.p['costs']['move'] + (w.p['costs']['turn'] if direction != tractors[blocker].direction else 0)
-                if tractors[blocker].fuel < cost + w.field.min_cost(nxt, direction, w.field.gas,
-                        w.p['costs']['move'], w.p['costs']['turn']):
+                if not self._fuel_safe(blocker, direction, nxt):
                     continue
                 actions[blocker] = direction
                 self.yields += 1
@@ -187,12 +206,20 @@ class Blackboard:
             for direction, nxt in w.field.neighbors(tractors[yielder].pos):
                 if nxt in occupied or nxt in reserved:
                     continue
-                cost = w.p['costs']['move'] + (w.p['costs']['turn'] if direction != tractors[yielder].direction else 0)
-                if tractors[yielder].fuel < cost + 1:
+                if not self._fuel_safe(yielder, direction, nxt):
                     continue
                 actions[yielder] = direction
                 self.yields += 1
                 break
+            for tid, action in list(actions.items()):
+                if action not in DIRS:
+                    continue
+
+                dest = step_cell(tractors[tid].pos, action)
+
+                if not self._fuel_safe(tid, action, dest):
+                    actions[tid] = 'esperar'
+                    self.model.agents[tid - 1].goal = 'G'
         # Resolver dependencias hasta punto fijo (incluidos swaps y cadenas detenidas).
         while True:
             moving = {tid: step_cell(tractors[tid].pos, a)
