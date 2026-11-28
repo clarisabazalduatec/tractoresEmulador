@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import random
 from pathlib import Path
 import threading
 from typing import Any
@@ -28,7 +29,7 @@ class SimulationSession:
         max_ticks: int = 3000,
         q_policies_path: str | Path | None = None,
         start_mode: str = "fixed",
-        q_learning: bool | None = None,
+        q_learning: bool | None = True,
     ) -> None:
         self._lock = threading.RLock()
         self.max_ticks = int(max_ticks)
@@ -37,8 +38,7 @@ class SimulationSession:
         self.density = float(density)
         self.seed = int(seed)
         self.start_mode = start_mode
-        self.q_learning = (self.q_policies_path is not None if q_learning is None
-                           else q_learning)
+        self.q_learning = True if q_learning is None else q_learning
         self.model, self.scenario = self._build_episode(
             self.architecture, self.density, self.seed, self.start_mode, self.q_learning
         )
@@ -80,11 +80,12 @@ class SimulationSession:
     def reset(self, *, density: float | None = None, seed: int | None = None,
               start_mode: str | None = None, q_learning: bool | None = None,
               architecture: str | None = None) -> dict[str, Any]:
-        """Replace the episode and return its actual tick-zero snapshot."""
+        """Replace the episode and return its actual 
+        tick-zero snapshot."""
         with self._lock:
             next_architecture = self.architecture if architecture is None else architecture
             next_density = self.density if density is None else density
-            next_seed = self.seed if seed is None else seed
+            next_seed = random.randint(0, 99999) if seed is None else seed
             next_start_mode = self.start_mode if start_mode is None else start_mode
             next_q_learning = self.q_learning if q_learning is None else q_learning
             if isinstance(next_density, bool) or not isinstance(next_density, (int, float)):
@@ -97,6 +98,8 @@ class SimulationSession:
                 raise ValueError("start_mode debe ser 'fixed' o 'random'")
 
             next_density = float(next_density)
+            if not 0.0 <= next_density < 0.5:
+                raise ValueError("density debe estar en [0, 0.5)")
             model, scenario = self._build_episode(
                 next_architecture, next_density, next_seed,
                 next_start_mode, next_q_learning,
@@ -218,7 +221,7 @@ def make_handler(session: SimulationSession):
                     architecture=payload.get("architecture"),
                 )
                 self._respond(200, snapshot)
-            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError) as exc:
+            except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError, RuntimeError) as exc:
                 self._respond(400, {"error": str(exc)})
             except Exception as exc:  # keep protocol errors visible to Unity
                 self._respond(500, {"error": str(exc)})
@@ -242,7 +245,8 @@ def main() -> None:
     parser.add_argument(
         "--q-policies",
         type=Path,
-        help="JSON de políticas entrenadas; activa evaluación Q-learning sin explorar",
+        default=Path(__file__).resolve().parent.parent / "config" / "qlearning_demo_policies.json",
+        help="JSON de políticas entrenadas (por defecto, las de demostración)",
     )
     args = parser.parse_args()
 
