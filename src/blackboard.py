@@ -35,7 +35,7 @@ class Blackboard:
             if not donors:
                 continue
             count, donor = max(donors, key=lambda x: x[0])
-            if count < 12:
+            if count < 2:
                 continue
             candidates = [c for c, owner in self.claims.items() if owner == donor.tid]
             costs = w.p['costs']
@@ -94,6 +94,42 @@ class Blackboard:
             tr.fuel + 1e-8
             >= step_cost + return_cost + margin
         )
+        
+    def station_access(self, station):
+        w = self.model.world
+
+        pos = (
+            w.field.gas
+            if station == 'G'
+            else w.field.seed_station
+        )
+
+        return {
+            nxt
+            for _, nxt in w.field.neighbors(pos)
+        }
+
+    def _station_entry_allowed(self, tid, dest):
+        w = self.model.world
+
+        stations = {
+            'G': w.field.gas,
+            'S': w.field.seed_station,
+        }
+
+        for name, pos in stations.items():
+            owner = w.O[name]
+
+            if owner is None or owner == tid:
+                continue
+
+            if dest == pos:
+                return False
+
+            if dest in self.station_access(name):
+                return False
+
+        return True
         
     def station_exit(self, tid):
         """Desocupa G de inmediato tras recargar, sin entrar en otra posición ocupada.
@@ -155,6 +191,16 @@ class Blackboard:
                     actions[tid] = 'esperar'
             destinations = {tid: cell for tid, cell in destinations.items()
                             if actions[tid] in DIRS}
+            
+        for tid, dest in list(destinations.items()):
+            if not self._station_entry_allowed(tid, dest):
+                actions[tid] = 'esperar'
+
+        destinations = {
+            tid: cell
+            for tid, cell in destinations.items()
+            if actions[tid] in DIRS
+        }
         # Evitar objetivos duplicados y ciclos de intercambio.
         for tid in sorted(destinations):
             cell = destinations[tid]
@@ -182,6 +228,8 @@ class Blackboard:
             for direction, nxt in w.field.neighbors(tractors[blocker].pos):
                 if nxt in occupied or nxt in reserved:
                     continue
+                if not self._station_entry_allowed(blocker, nxt):
+                    continue
                 if not self._fuel_safe(blocker, direction, nxt):
                     continue
                 actions[blocker] = direction
@@ -205,6 +253,8 @@ class Blackboard:
                         if a in DIRS and k not in (tid, owner)}
             for direction, nxt in w.field.neighbors(tractors[yielder].pos):
                 if nxt in occupied or nxt in reserved:
+                    continue
+                if not self._station_entry_allowed(yielder, nxt):
                     continue
                 if not self._fuel_safe(yielder, direction, nxt):
                     continue
