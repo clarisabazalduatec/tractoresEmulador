@@ -29,6 +29,38 @@ class ImprovedTractor(TractorAgent):
         pending = sum(owner == self.tid for owner in self.model.blackboard.claims.values())
         return self.model.q_policies[self.tid - 1].state(tr.seeds, distance, pending)
 
+    def _route(self, dest):
+        w, tr = self.world, self.tractor
+        c = w.p['costs']
+
+        occupied = {
+            t.pos
+            for t in w.tractors
+            if t.id != self.tid
+        }
+
+        route = astar(
+            w.field,
+            tr.pos,
+            tr.direction,
+            dest,
+            c['move'],
+            c['turn'],
+            occupied,
+        )
+
+        if route is None:
+            route = astar(
+                w.field,
+                tr.pos,
+                tr.direction,
+                dest,
+                c['move'],
+                c['turn'],
+            )
+
+        return route
+
     def decide(self):
         w, tr, f = self.world, self.tractor, self.world.field
         if tr.mode == 'terminado':
@@ -41,10 +73,20 @@ class ImprovedTractor(TractorAgent):
             departure = self.model.blackboard.station_exit(self.tid)
             if departure is not None:
                 return departure
-        if self.goal != 'G' and (w.needs_refuel(tr) or
-                tr.fuel <= f.min_cost(tr.pos, tr.direction, f.gas,
-                    w.p['costs']['move'], w.p['costs']['turn']) + 12.0):
+            
+        route_to_g = self._route(f.gas)
+        cost_to_g = (
+            route_to_g[2]
+            if route_to_g is not None
+            else float('inf')
+        )
+
+        if self.goal != 'G' and (
+            w.needs_refuel(tr)
+            or tr.fuel <= cost_to_g + 12.0
+        ):
             self.goal = 'G'
+            
         elif (self.goal is None and not self.model.p.get('q_enabled', False)
               and tr.seeds <= self.model.cfg['dispatch']['seed_threshold']):
             self.goal = 'S'
@@ -82,14 +124,7 @@ class ImprovedTractor(TractorAgent):
         return self._navigate(target)
 
     def _navigate(self, dest):
-        w, tr = self.world, self.tractor
-        c = w.p['costs']
-        occupied = {t.pos for t in w.tractors if t.id != self.tid}
-        route = astar(w.field, tr.pos, tr.direction, dest, c['move'], c['turn'], occupied)
-        if route is None:
-            # Dejar que el blackboard coordine un paso ocupado, sin bloquear
-            # permanentemente la ruta por considerar al otro tractor una roca.
-            route = astar(w.field, tr.pos, tr.direction, dest, c['move'], c['turn'])
+        route = self._route(dest)
         if route is None or not route[0]:
             return 'esperar'
         return route[0][0]

@@ -87,6 +87,7 @@ def main():
         "start_mode": args.start_mode,
         "q_enabled": args.q_learning,
         "q_training": False,
+        "debug_fuel": True,
     }
 
     if args.q_learning:

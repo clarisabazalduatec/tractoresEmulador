@@ -64,6 +64,37 @@ class FarmModel(ap.Model):
             intents = {tid: (action, step_cell(self.world.tractors[tid-1].pos, action) if action in DIRS else None) for tid, action in actions.items()}
             actions = self.blackboard.plan_moves(intents)
         self.world.step(actions)
+        
+        if self.p.get("debug_fuel", False):
+            w = self.world
+            c = w.p["costs"]
+
+            for agent in self.agents:
+                tr = agent.tractor
+
+                cost_to_g = w.field.min_cost(
+                    tr.pos,
+                    tr.direction,
+                    w.field.gas,
+                    c["move"],
+                    c["turn"],
+                )
+
+                reserve = tr.fuel - cost_to_g
+
+                if reserve < -1e-8:
+                    print(
+                        f"[FUEL WARNING] "
+                        f"tick={w.t} "
+                        f"tractor={tr.name} "
+                        f"pos={tr.pos} "
+                        f"fuel={tr.fuel:.2f} "
+                        f"cost_to_g={cost_to_g:.2f} "
+                        f"reserve={reserve:.2f} "
+                        f"goal={agent.goal} "
+                        f"action={actions[agent.tid]}"
+                    )
+
         if self.arch == "improved":
             self.blackboard.auction()
         if self.world.is_done() or self.world.t >= self.cfg["sim"]["max_ticks"]:

@@ -54,6 +54,8 @@ outputs/
 *.tmp
 *.bak
 .cache/
+diagnostico_*.txt
+trace_*.txt
 
 # Artefactos de renderizado local
 report_render/
