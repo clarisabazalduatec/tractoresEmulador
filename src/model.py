@@ -62,7 +62,35 @@ class FarmModel(ap.Model):
             from .planner import step_cell
             from .world import DIRS
             intents = {tid: (action, step_cell(self.world.tractors[tid-1].pos, action) if action in DIRS else None) for tid, action in actions.items()}
-            actions = self.blackboard.plan_moves(intents)
+            actions = self.blackboard.plan_moves(intents)            
+            if (
+                self.p.get("debug_fuel", False)
+                and 100 <= self.world.t <= 170
+            ):
+                w = self.world
+                c = w.p["costs"]
+                print( f"\n[TRACE] tick={w.t + 1} " f"G={w.O['G']} S={w.O['S']}" )
+                for agent in self.agents:
+                    tr = agent.tractor
+                    tid = agent.tid
+
+                    cost_to_g = w.field.min_cost(
+                        tr.pos,
+                        tr.direction,
+                        w.field.gas,
+                        c["move"],
+                        c["turn"],
+                    )
+                    print(
+                        f"[TRACE] {tr.name} "
+                        f"pos={tr.pos} "
+                        f"dir={tr.direction} "
+                        f"fuel={tr.fuel:.2f} "
+                        f"reserve={tr.fuel - cost_to_g:.2f} "
+                        f"goal={agent.goal} "
+                        f"requested={intents[tid]} "
+                        f"approved={actions[tid]}"
+                    )
         self.world.step(actions)
         
         if self.p.get("debug_fuel", False):

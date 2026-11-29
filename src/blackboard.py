@@ -109,28 +109,31 @@ class Blackboard:
             for _, nxt in w.field.neighbors(pos)
         }
 
-    def _station_entry_allowed(self, tid, dest):
+    def _station_entry_allowed(self, tid, dest, yielding=False):
         w = self.model.world
-
+        agent = self.model.agents[tid - 1]
         stations = {
             'G': w.field.gas,
             'S': w.field.seed_station,
         }
-
         for name, pos in stations.items():
             owner = w.O[name]
-
+            if dest == pos and agent.goal != name:
+                if yielding:
+                    return False
+                if any(
+                    a.tid != tid and a.goal == name
+                    for a in self.model.agents
+                ):
+                    return False
             if owner is None or owner == tid:
                 continue
-
             if dest == pos:
                 return False
-
             if dest in self.station_access(name):
                 return False
-
         return True
-        
+
     def station_exit(self, tid):
         """Desocupa G de inmediato tras recargar, sin entrar en otra posición ocupada.
 
@@ -220,7 +223,9 @@ class Blackboard:
             if other_dest is not None and other_dest != tractors[tid].pos:
                 continue  # movimiento de seguimiento válido
             actions[tid] = 'esperar'
-            if actions.get(blocker) not in ('esperar',) and other_dest is not None:
+            if actions.get(blocker) in ('cargar_G', 'cargar_S'):
+                continue
+            if actions.get(blocker) in DIRS:
                 continue
             if tractors[blocker].mode == 'terminado':
                 continue
@@ -228,11 +233,12 @@ class Blackboard:
             for direction, nxt in w.field.neighbors(tractors[blocker].pos):
                 if nxt in occupied or nxt in reserved:
                     continue
-                if not self._station_entry_allowed(blocker, nxt):
+                if not self._station_entry_allowed(blocker, nxt, yielding=True):
                     continue
                 if not self._fuel_safe(blocker, direction, nxt):
                     continue
                 actions[blocker] = direction
+                destinations[blocker] = nxt
                 self.yields += 1
                 break
         # Intercambio frontal: el tractor con menos urgencia cede lateralmente.
@@ -254,22 +260,30 @@ class Blackboard:
             for direction, nxt in w.field.neighbors(tractors[yielder].pos):
                 if nxt in occupied or nxt in reserved:
                     continue
-                if not self._station_entry_allowed(yielder, nxt):
+                if not self._station_entry_allowed(yielder, nxt, yielding=True):
                     continue
                 if not self._fuel_safe(yielder, direction, nxt):
                     continue
+                
                 actions[yielder] = direction
+                destinations[yielder] = nxt
                 self.yields += 1
                 break
-            for tid, action in list(actions.items()):
-                if action not in DIRS:
-                    continue
+        # Validación final de todos los movimientos,
+        # incluidas las maniobras de cesión.
+        for tid, action in list(actions.items()):
+            if action not in DIRS:
+                continue
 
-                dest = step_cell(tractors[tid].pos, action)
+            dest = step_cell(tractors[tid].pos, action)
 
-                if not self._fuel_safe(tid, action, dest):
-                    actions[tid] = 'esperar'
-                    self.model.agents[tid - 1].goal = 'G'
+            if not self._station_entry_allowed(tid, dest):
+                actions[tid] = 'esperar'
+                continue
+
+            if not self._fuel_safe(tid, action, dest):
+                actions[tid] = 'esperar'
+                self.model.agents[tid - 1].goal = 'G'
         # Resolver dependencias hasta punto fijo (incluidos swaps y cadenas detenidas).
         while True:
             moving = {tid: step_cell(tractors[tid].pos, a)
