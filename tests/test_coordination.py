@@ -59,6 +59,12 @@ POLICY_PATH = (
         (0.00, 50002, True),
         (0.00, 50013, True),
         (0.10, 50017, True),
+        (0.05, 50009, True),
+        (0.05, 50015, False),
+        (0.05, 50015, True),
+        (0.10, 50016, False),
+        (0.10, 50016, True),
+        (0.10, 50019, False),
     ],
 )
 def test_regresion_inicios_aleatorios(

@@ -114,18 +114,20 @@ class Blackboard:
         agent = self.model.agents[tid - 1]
         stations = {
             'G': w.field.gas,
-            'S': w.field.seed_station,
+            'S': w.field.seed_station
         }
         for name, pos in stations.items():
             owner = w.O[name]
-            if dest == pos and agent.goal != name:
-                if yielding:
-                    return False
-                if any(
-                    a.tid != tid and a.goal == name
-                    for a in self.model.agents
-                ):
-                    return False
+            if dest == pos:
+                if name == 'G' and agent.goal != 'G':
+                    approaching = any(
+                        a.tid != tid and a.goal == 'G'
+                        for a in self.model.agents
+                    )
+                    if approaching:
+                        return False
+                    if yielding:
+                        return False
             if owner is None or owner == tid:
                 continue
             if dest == pos:
@@ -157,6 +159,28 @@ class Blackboard:
                             for t in w.tractors if t.id != tid and t.mode != 'terminado')
             options.append((-clearance, cost, nxt, direction))
         return min(options)[3] if options else None
+    
+    def _movement_priority(self, tid):
+        w = self.model.world
+        tr = w.tractors[tid - 1]
+        agent = self.model.agents[tid - 1]
+        costs = w.p['costs']
+
+        return_cost = w.field.min_cost(
+            tr.pos,
+            tr.direction,
+            w.field.gas,
+            costs['move'],
+            costs['turn']
+        )
+
+        reserve = tr.fuel - return_cost
+
+        return (
+            0 if agent.goal == 'G' else 1,
+            reserve,
+            tid
+        )
 
     def plan_moves(self, intents):
         """Reserva simultánea. Un bloqueo circular se rompe haciendo ceder al ocupante.
@@ -205,11 +229,29 @@ class Blackboard:
             if actions[tid] in DIRS
         }
         # Evitar objetivos duplicados y ciclos de intercambio.
-        for tid in sorted(destinations):
-            cell = destinations[tid]
-            rivals = [k for k, v in destinations.items() if v == cell and k < tid]
-            if rivals:
-                actions[tid] = 'esperar'
+        for cell in set(destinations.values()):
+            contenders = [
+                tid for tid, dest in destinations.items()
+                if dest == cell and actions[tid] in DIRS
+            ]
+
+            if len(contenders) <= 1:
+                continue
+
+            winner = min(
+                contenders,
+                key=self._movement_priority
+            )
+
+            for tid in contenders:
+                if tid != winner:
+                    actions[tid] = 'esperar'
+
+        destinations = {
+            tid: cell
+            for tid, cell in destinations.items()
+            if actions[tid] in DIRS
+        }
         # La maniobra solo se aplica si el tractor que ocupa el paso no puede salir.
         # Una celda libre contigua permite desplazarlo sin cruzarse de frente.
         for tid in sorted(destinations):
@@ -284,6 +326,35 @@ class Blackboard:
             if not self._fuel_safe(tid, action, dest):
                 actions[tid] = 'esperar'
                 self.model.agents[tid - 1].goal = 'G'
+               
+        for tid, action in list(actions.items()):
+            if action not in DIRS:
+                continue
+
+            dest = step_cell(
+                tractors[tid].pos,
+                action
+            )
+
+            if dest != w.field.gas:
+                continue
+
+            access = self.station_access('G')
+
+            for other_tid, other_action in list(actions.items()):
+                if other_tid == tid:
+                    continue
+
+                if other_action not in DIRS:
+                    continue
+
+                other_dest = step_cell(
+                    tractors[other_tid].pos,
+                    other_action
+                )
+
+                if other_dest in access:
+                    actions[other_tid] = 'esperar'
         # Resolver dependencias hasta punto fijo (incluidos swaps y cadenas detenidas).
         while True:
             moving = {tid: step_cell(tractors[tid].pos, a)
@@ -295,9 +366,24 @@ class Blackboard:
                     blocked.add(tid)
                 elif owner is not None and moving.get(owner) == tractors[tid].pos:
                     blocked.add(max(tid, owner))
-            for tid, dest in moving.items():
-                if any(k < tid and v == dest for k, v in moving.items()):
-                    blocked.add(tid)
+            for dest in set(moving.values()):
+                contenders = [
+                    tid for tid, cell in moving.items()
+                    if cell == dest
+                ]
+
+                if len(contenders) <= 1:
+                    continue
+
+                winner = min(
+                    contenders,
+                    key=self._movement_priority
+                )
+
+                blocked.update(
+                    tid for tid in contenders
+                    if tid != winner
+                )
             if not blocked:
                 break
             for tid in blocked:

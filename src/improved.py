@@ -69,8 +69,16 @@ class ImprovedTractor(TractorAgent):
         self.last_pos = tr.pos
         # En G no se vuelve a pedir gasolina después de cargar: salir de la
         # estación tiene prioridad sobre cualquier objetivo de siembra.
-        if tr.pos == f.gas and self.goal != 'G':
+        if tr.pos != f.gas:
+            self.station_departure = False
+
+        if (
+            tr.pos == f.gas
+            and self.goal != 'G'
+            and self.station_departure
+        ):
             departure = self.model.blackboard.station_exit(self.tid)
+
             if departure is not None:
                 return departure
             
@@ -95,6 +103,8 @@ class ImprovedTractor(TractorAgent):
             if tr.pos == station:
                 g, self.goal = self.goal, None
                 self.q_decided_seeds = None
+                if g == 'G':
+                    self.station_departure = True
                 return 'cargar_' + g
             return self._navigate(station)
         target = self.model.blackboard.target(self.tid)
