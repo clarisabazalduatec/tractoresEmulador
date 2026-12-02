@@ -22,6 +22,9 @@ class TractorAgent(ap.Agent):
         self.dest = None
         self.path = []           # [(acción, celda_siguiente)]
         self.path_pos = None     # celda desde la que arranca self.path
+        self.current_target = None
+        self.blocked_target_until = {}
+        self.blocked_moves = 0
 
     # ---------- acceso al mundo ----------
     @property

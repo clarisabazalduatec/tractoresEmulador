@@ -197,7 +197,21 @@ class WorldState:
         return out
 
     def _wait(self, tr: Tractor):
-        cost = min(self.p["costs"]["wait"], tr.fuel)
+        wait_cost = self.p["costs"]["wait"]
+        return_cost = self.field.min_cost(
+            tr.pos,
+            tr.direction,
+            self.field.gas,
+            self.p["costs"]["move"],
+            self.p["costs"]["turn"],
+        )
+        # Una espera nunca consume la energía mínima necesaria para regresar a G.
+        # Si la reserva está comprometida, el tractor espera con el motor apagado.
+        cost = (
+            min(wait_cost, tr.fuel)
+            if tr.fuel - wait_cost + 1e-8 >= return_cost
+            else 0.0
+        )
         tr.fuel -= cost
         tr.fuel_spent += cost
         tr.wait_ticks += 1

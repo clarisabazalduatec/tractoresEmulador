@@ -11,6 +11,7 @@ class Blackboard:
         self.station_queue = {'G': [], 'S': []}
         self.auctions = 0
         self.yields = 0
+        self.stalled_moves = 0
 
     def pending(self):
         w = self.model.world
@@ -21,17 +22,62 @@ class Blackboard:
         w = self.model.world
         remaining = self.pending()
         self.claims = {c: owner for c, owner in self.claims.items() if c in remaining}
+        stranded = {
+            a.tid for a in self.model.agents
+            if self.incapacitated(a.tid)
+        }
+        if stranded:
+            self.claims = {
+                cell: owner for cell, owner in self.claims.items()
+                if owner not in stranded
+            }
         if not self.claims and remaining:
             for a in self.model.agents:
+                if a.tid in stranded:
+                    continue
                 for cell in a.order:
                     if cell in remaining:
                         self.claims[cell] = a.tid
                         self.auctions += 1
+        # Si un tractor quedó sin energía fuera de G, sus tareas vuelven
+        # a la subasta y se asignan a agentes que todavía pueden trabajar.
+        unassigned = sorted(remaining - self.claims.keys())
+        if unassigned:
+            costs = w.p['costs']
+            occupied = {t.pos for t in w.tractors}
+            workload = {
+                a.tid: sum(owner == a.tid for owner in self.claims.values())
+                for a in self.model.agents
+                if a.tid not in stranded
+            }
+            for cell in unassigned:
+                bids = []
+                for agent in self.model.agents:
+                    if agent.tid in stranded:
+                        continue
+                    tr = agent.tractor
+                    avoid = occupied - {tr.pos}
+                    route = astar(w.field, tr.pos, tr.direction, cell,
+                                  costs['move'], costs['turn'], avoid)
+                    if route is None:
+                        continue
+                    bids.append((route[2] + workload[agent.tid] * 0.35,
+                                 agent.tid))
+                if bids:
+                    _, owner = min(bids)
+                    self.claims[cell] = owner
+                    workload[owner] += 1
+                    self.auctions += 1
         # Solo reasignar cuando un tractor realmente agotó su trabajo.
-        idle = [a for a in self.model.agents if not any(v == a.tid for v in self.claims.values())]
+        idle = [
+            a for a in self.model.agents
+            if a.tid not in stranded
+            and not any(v == a.tid for v in self.claims.values())
+        ]
         for a in idle:
             donors = [(sum(v == b.tid for v in self.claims.values()), b)
-                      for b in self.model.agents if b.tid != a.tid]
+                      for b in self.model.agents
+                      if b.tid != a.tid and b.tid not in stranded]
             if not donors:
                 continue
             count, donor = max(donors, key=lambda x: x[0])
@@ -53,18 +99,70 @@ class Blackboard:
     def target(self, tid):
         w = self.model.world
         tr = w.tractors[tid - 1]
-        choices = [c for c, owner in self.claims.items() if owner == tid and not w.M[c]]
+        agent = self.model.agents[tid - 1]
+        occupied = {other.pos for other in w.tractors if other.id != tid}
+        all_choices = [
+            cell for cell, owner in self.claims.items()
+            if owner == tid and not w.M[cell] and cell not in occupied
+        ]
+        choices = [
+            cell for cell in all_choices
+            if w.t >= agent.blocked_target_until.get(cell, 0)
+        ]
+        if agent.current_target in choices:
+            return agent.current_target
         if not choices:
-            return None
+            # Si todas las tareas restantes están enfriándose, vuelve a
+            # intentar la próxima alcanzable en vez de dejar al tractor ocioso.
+            choices = all_choices
+            if not choices:
+                agent.current_target = None
+                return None
         costs = w.p['costs']
-        def score(cell):
-            route = astar(w.field, tr.pos, tr.direction, cell, costs['move'], costs['turn'])
-            return route[2] if route else float('inf')
-        return min(choices, key=lambda c: (score(c), c))
+        avoid = occupied
+        bids = [
+            (route[2], cell)
+            for cell in choices
+            if (route := astar(w.field, tr.pos, tr.direction, cell,
+                               costs['move'], costs['turn'], avoid)) is not None
+        ]
+        if not bids:
+            # Si los tractores ocupan temporalmente todos los pasos de una
+            # ruta, conserva un objetivo estáticamente alcanzable para que
+            # Improved pueda solicitar una cesión y activar su recuperación.
+            bids = [
+                (route[2], cell)
+                for cell in choices
+                if (route := astar(w.field, tr.pos, tr.direction, cell,
+                                   costs['move'], costs['turn'])) is not None
+            ]
+            if not bids:
+                agent.current_target = None
+                return None
+        agent.current_target = min(bids)[1]
+        return agent.current_target
 
     def release(self, tid):
         for c in [c for c, owner in self.claims.items() if owner == tid]:
             del self.claims[c]
+
+    def incapacitated(self, tid):
+        """Indica que el tractor no tiene combustible para dar un paso seguro hacia G."""
+        w = self.model.world
+        tr = w.tractors[tid - 1]
+        if tr.pos == w.field.gas or tr.mode == 'terminado':
+            return tr.mode == 'terminado'
+        costs = w.p['costs']
+        for direction, nxt in w.field.neighbors(tr.pos):
+            step_cost = costs['move'] + (
+                costs['turn'] if direction != tr.direction else 0.0
+            )
+            return_cost = w.field.min_cost(
+                nxt, direction, w.field.gas, costs['move'], costs['turn']
+            )
+            if tr.fuel + 1e-8 >= step_cost + return_cost:
+                return False
+        return True
   
     def _fuel_safe(self, tid, direction, dest, margin=None):
         w = self.model.world
@@ -76,18 +174,28 @@ class Blackboard:
             c['turn'] if direction != tr.direction else 0.0
         )
 
-        return_cost = w.field.min_cost(
-            dest,
-            direction,
-            w.field.gas,
-            c['move'],
-            c['turn'],
+        occupied = {
+            other.pos for other in w.tractors
+            if other.id != tid
+        }
+        route_home = astar(
+            w.field, dest, direction, w.field.gas,
+            c['move'], c['turn'], occupied,
+        )
+        # Los obstáculos dinámicos pueden desaparecer; si hoy bloquean la
+        # ruta, la distancia estática sirve como cota inferior y las esperas
+        # protegidas evitan consumir esa reserva mientras se libera el paso.
+        return_cost = (
+            route_home[2] if route_home is not None
+            else w.field.min_cost(
+                dest, direction, w.field.gas, c['move'], c['turn']
+            )
         )
 
         if margin is None:
             margin = (
                 0.0 if agent.goal == 'G'
-                else w.p['refuel']['margin'] + 2.0
+                else w.p['refuel']['margin']
             )
 
         return (
@@ -132,8 +240,6 @@ class Blackboard:
                 continue
             if dest == pos:
                 return False
-            if dest in self.station_access(name):
-                return False
         return True
 
     def station_exit(self, tid):
@@ -151,8 +257,16 @@ class Blackboard:
             if nxt in occupied or nxt == w.field.seed_station:
                 continue
             cost = c['move'] + (c['turn'] if direction != tr.direction else 0)
-            if tr.fuel < cost + w.field.min_cost(nxt, direction, w.field.gas,
-                                                   c['move'], c['turn']) + 2:
+            return_route = astar(
+                w.field, nxt, direction, w.field.gas,
+                c['move'], c['turn'], occupied,
+            )
+            return_cost = (
+                return_route[2] if return_route is not None
+                else w.field.min_cost(nxt, direction, w.field.gas,
+                                      c['move'], c['turn'])
+            )
+            if tr.fuel < cost + return_cost + w.p['refuel']['margin']:
                 continue
             # Preferir alejarse de la cola de G y no bloquear sus accesos.
             clearance = sum(abs(nxt[0]-t.pos[0])+abs(nxt[1]-t.pos[1])
@@ -177,6 +291,8 @@ class Blackboard:
         reserve = tr.fuel - return_cost
 
         return (
+            0 if getattr(agent, 'station_departure', False)
+            and tr.pos == w.field.gas else 1,
             0 if agent.goal == 'G' else 1,
             reserve,
             tid
@@ -327,34 +443,6 @@ class Blackboard:
                 actions[tid] = 'esperar'
                 self.model.agents[tid - 1].goal = 'G'
                
-        for tid, action in list(actions.items()):
-            if action not in DIRS:
-                continue
-
-            dest = step_cell(
-                tractors[tid].pos,
-                action
-            )
-
-            if dest != w.field.gas:
-                continue
-
-            access = self.station_access('G')
-
-            for other_tid, other_action in list(actions.items()):
-                if other_tid == tid:
-                    continue
-
-                if other_action not in DIRS:
-                    continue
-
-                other_dest = step_cell(
-                    tractors[other_tid].pos,
-                    other_action
-                )
-
-                if other_dest in access:
-                    actions[other_tid] = 'esperar'
         # Resolver dependencias hasta punto fijo (incluidos swaps y cadenas detenidas).
         while True:
             moving = {tid: step_cell(tractors[tid].pos, a)
