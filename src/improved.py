@@ -65,6 +65,14 @@ class ImprovedTractor(TractorAgent):
         w, tr, f = self.world, self.tractor, self.world.field
         if tr.mode == 'terminado':
             return 'esperar'
+        if (
+            self.goal is None
+            and self.current_target is not None
+            and self.blocked_moves >= 8
+        ):
+            self.blocked_target_until[self.current_target] = w.t + 20
+            self.current_target = None
+            self.blocked_moves = 0
         self.stalled = self.stalled + 1 if tr.pos == self.last_pos else 0
         self.last_pos = tr.pos
         # En G no se vuelve a pedir gasolina después de cargar: salir de la
@@ -134,7 +142,19 @@ class ImprovedTractor(TractorAgent):
         return self._navigate(target)
 
     def _navigate(self, dest):
-        route = self._route(dest)
-        if route is None or not route[0]:
+        tr = self.tractor
+        if dest != self.dest or self.path_pos != tr.pos or not self.path:
+            route = self._route(dest)
+            if route is None or not route[0]:
+                self.dest = None
+                self.path = []
+                self.path_pos = tr.pos
+                return 'esperar'
+            self.dest = dest
+            self.path_pos = tr.pos
+            self.path = list(zip(route[0], route[1]))
+        if not self.path:
             return 'esperar'
-        return route[0][0]
+        action, next_cell = self.path.pop(0)
+        self.path_pos = next_cell
+        return action

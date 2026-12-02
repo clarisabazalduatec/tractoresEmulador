@@ -106,6 +106,31 @@ def test_r5_combustible_insuficiente_nunca_negativo(params):
     assert ws.tractors[0].pos == (3, 3) and ws.tractors[0].fuel >= 0
 
 
+def test_espera_no_consume_la_reserva_para_regresar(params):
+    ws = make(params, [(13, 4), (0, 5), (0, 10)])
+    tr = ws.tractors[0]
+    tr.fuel = 1.05  # G está a un paso; esperar costaría 0.1
+    initial_spent = tr.fuel_spent
+
+    ws._wait(tr)
+
+    assert tr.fuel == 1.05
+    assert tr.fuel_spent == initial_spent
+    assert tr.wait_ticks == 1
+
+
+def test_espera_consume_combustible_sobre_la_reserva(params):
+    ws = make(params, [(13, 4), (0, 5), (0, 10)])
+    tr = ws.tractors[0]
+    tr.fuel = 1.1
+    initial_spent = tr.fuel_spent
+
+    ws._wait(tr)
+
+    assert tr.fuel == pytest.approx(1.0)
+    assert tr.fuel_spent == pytest.approx(initial_spent + 0.1)
+
+
 def test_r5_needs_refuel_umbral(params):
     ws = make(params)                       # (0,0) dir S -> G: 18 pasos + 1 vuelta = 18.5; + margen 5
     ws.tractors[0].fuel = 23.0

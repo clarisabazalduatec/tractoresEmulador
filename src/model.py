@@ -62,6 +62,7 @@ class FarmModel(ap.Model):
             from .planner import step_cell
             from .world import DIRS
             intents = {tid: (action, step_cell(self.world.tractors[tid-1].pos, action) if action in DIRS else None) for tid, action in actions.items()}
+            requested_actions = actions.copy()
             actions = self.blackboard.plan_moves(intents)            
             if (
                 self.p.get("debug_fuel", False)
@@ -91,7 +92,25 @@ class FarmModel(ap.Model):
                         f"requested={intents[tid]} "
                         f"approved={actions[tid]}"
                     )
-        self.world.step(actions)
+        outcomes = self.world.step(actions)
+        if self.arch == "improved":
+            from .world import DIRS
+            for agent in self.agents:
+                tid = agent.tid
+                wants_to_move = requested_actions[tid] in DIRS
+                is_traveling = (
+                    agent.goal in ("G", "S")
+                    or agent.current_target is not None
+                )
+                was_blocked = (
+                    actions[tid] == "esperar"
+                    or outcomes[tid].status == "bloqueada"
+                )
+                if wants_to_move and is_traveling and was_blocked:
+                    agent.blocked_moves += 1
+                    self.blackboard.stalled_moves += 1
+                else:
+                    agent.blocked_moves = 0
         
         if self.p.get("debug_fuel", False):
             w = self.world
