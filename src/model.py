@@ -66,7 +66,7 @@ class FarmModel(ap.Model):
             actions = self.blackboard.plan_moves(intents)            
             if (
                 self.p.get("debug_fuel", False)
-                and 0 <= self.world.t <= 220
+                #and 0 <= self.world.t <= 220
             ):
                 w = self.world
                 c = w.p["costs"]

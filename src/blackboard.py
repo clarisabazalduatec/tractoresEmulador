@@ -12,6 +12,9 @@ class Blackboard:
         self.auctions = 0
         self.yields = 0
         self.stalled_moves = 0
+        self.global_wait_ticks = 0
+        self.recovery_active = False
+        self.recovery_attempts = 0
 
     def pending(self):
         w = self.model.world
@@ -220,26 +223,24 @@ class Blackboard:
     def _station_entry_allowed(self, tid, dest, yielding=False):
         w = self.model.world
         agent = self.model.agents[tid - 1]
-        stations = {
-            'G': w.field.gas,
-            'S': w.field.seed_station
-        }
-        for name, pos in stations.items():
-            owner = w.O[name]
-            if dest == pos:
-                if name == 'G' and agent.goal != 'G':
-                    approaching = any(
-                        a.tid != tid and a.goal == 'G'
-                        for a in self.model.agents
-                    )
-                    if approaching:
-                        return False
-                    if yielding:
-                        return False
-            if owner is None or owner == tid:
+
+        for name, pos in (("G", w.field.gas), ("S", w.field.seed_station)):
+            if dest != pos:
                 continue
-            if dest == pos:
+
+            if name == "G" and agent.goal != "G":
+                if yielding:
+                    return False
+
+                if not self.recovery_active and any(
+                    a.tid != tid and a.goal == "G"
+                    for a in self.model.agents
+                ):
+                    return False
+
+            if w.O[name] is not None and w.O[name] != tid:
                 return False
+
         return True
 
     def station_exit(self, tid):
@@ -298,6 +299,7 @@ class Blackboard:
             tid
         )
 
+
     def plan_moves(self, intents):
         """Reserva simultánea. Un bloqueo circular se rompe haciendo ceder al ocupante.
 
@@ -305,6 +307,21 @@ class Blackboard:
         las maniobras de cesión se hacen sobre celdas libres y nunca intercambian posiciones.
         """
         w = self.model.world
+        self.recovery_active = (
+            self.global_wait_ticks >= 4
+            and w.O["G"] is None
+            and any(a.goal == "G" for a in self.model.agents)
+        )
+
+        if self.recovery_active:
+            self.recovery_attempts += 1
+
+            if self.model.p.get("debug_fuel", False):
+                print(
+                    f"[RECOVERY] tick={w.t + 1} "
+                    f"wait={self.global_wait_ticks}"
+                )
+
         tractors = {t.id: t for t in w.tractors}
         occupied = {t.pos: t.id for t in w.tractors}
         actions = {tid: action for tid, (action, _) in intents.items()}
@@ -323,18 +340,21 @@ class Blackboard:
             for tid, cell in destinations.items()
             if actions[tid] in DIRS
         }
-        # No permitir que un tractor que NO está reabasteciéndose entre en G
-        # cuando otro tractor necesita la estación. Evita ocupar el recurso
-        # compartido como simple atajo de navegación.
-        approaching = [tid for tid, a in enumerate(self.model.agents, 1)
-                       if a.goal == 'G' and tractors[tid].pos != w.field.gas]
-        if approaching:
+        approaching = [
+            tid for tid, a in enumerate(self.model.agents, 1)
+            if a.goal == "G" and tractors[tid].pos != w.field.gas
+        ]
+
+        if approaching and not self.recovery_active:
             for tid, dest in list(destinations.items()):
                 if dest == w.field.gas and tid not in approaching:
-                    actions[tid] = 'esperar'
-            destinations = {tid: cell for tid, cell in destinations.items()
-                            if actions[tid] in DIRS}
-            
+                    actions[tid] = "esperar"
+
+            destinations = {
+                tid: cell for tid, cell in destinations.items()
+                if actions[tid] in DIRS
+            }
+
         for tid, dest in list(destinations.items()):
             if not self._station_entry_allowed(tid, dest):
                 actions[tid] = 'esperar'
@@ -379,7 +399,7 @@ class Blackboard:
                 continue
             other_dest = destinations.get(blocker) if actions.get(blocker) in DIRS else None
             if other_dest is not None and other_dest != tractors[tid].pos:
-                continue  # movimiento de seguimiento válido
+                continue
             actions[tid] = 'esperar'
             if actions.get(blocker) in ('cargar_G', 'cargar_S'):
                 continue
@@ -409,7 +429,10 @@ class Blackboard:
                 continue
             if step_cell(tractors[owner].pos, actions[owner]) != tractors[tid].pos:
                 continue
-            urgent = lambda k: (self.model.agents[k-1].goal == 'G', -tractors[k].fuel)
+            urgent = lambda k: (
+                self.model.agents[k-1].goal == "G",
+                -tractors[k].fuel
+            )
             yielder = min((tid, owner), key=urgent)
             if tractors[yielder].mode == 'terminado':
                 continue
@@ -478,4 +501,13 @@ class Blackboard:
                 actions[tid] = 'esperar'
         self.reservations = {tid: step_cell(tractors[tid].pos, a)
                              for tid, a in actions.items() if a in DIRS}
+        if (
+            actions
+            and all(a == "esperar" for a in actions.values())
+            and self.pending()
+        ):
+            self.global_wait_ticks += 1
+        else:
+            self.global_wait_ticks = 0
+
         return actions
